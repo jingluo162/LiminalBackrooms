@@ -8,10 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <limits>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -47,12 +45,6 @@ struct Vertex {
 struct MiniVertex {
     glm::vec2 position;
     glm::vec3 color;
-};
-
-struct CaptureView {
-    glm::ivec2 cameraCell;
-    glm::ivec2 targetCell;
-    float pitch;
 };
 
 void pushVertex(std::vector<Vertex>& output, const glm::vec3& position,
@@ -179,91 +171,6 @@ public:
     int branchCount() const { return branchCount_; }
     int deadEndCount() const { return deadEndCount_; }
     std::uint32_t seed() const { return seed_; }
-
-    std::vector<CaptureView> captureViews() const {
-        static const std::array<glm::ivec2, 4> directions = {
-            glm::ivec2(1, 0), glm::ivec2(-1, 0),
-            glm::ivec2(0, 1), glm::ivec2(0, -1)
-        };
-
-        auto bestTarget = [&](const glm::ivec2& cell, bool preferPositiveZ) {
-            glm::ivec2 best = cell;
-            int bestScore = -1;
-            for (const glm::ivec2& direction : directions) {
-                int run = 0;
-                glm::ivec2 cursor = cell + direction;
-                while (isOpen(cursor.x, cursor.y)) {
-                    ++run;
-                    cursor += direction;
-                }
-                int score = run * 10;
-                if (preferPositiveZ && direction.y > 0) {
-                    score += 8;
-                }
-                if (score > bestScore && isOpen(cell.x + direction.x, cell.y + direction.y)) {
-                    bestScore = score;
-                    best = cell + direction;
-                }
-            }
-            return best;
-        };
-
-        std::vector<glm::ivec2> used;
-        auto selectRow = [&](float targetRow, bool branch, bool preferVertical) {
-            glm::ivec2 best = openCells_.front();
-            float bestScore = std::numeric_limits<float>::max();
-            for (const glm::ivec2& cell : openCells_) {
-                if (branch && degree(cell.x, cell.y) < 3) {
-                    continue;
-                }
-                if (std::find(used.begin(), used.end(), cell) != used.end()) {
-                    continue;
-                }
-                const float row = (static_cast<float>(cell.y) + 0.5f) / MAZE_HEIGHT;
-                float score = std::abs(row - targetRow);
-                if (preferVertical && (isOpen(cell.x, cell.y + 1) || isOpen(cell.x, cell.y - 1))) {
-                    score -= 0.09f;
-                }
-                if (degree(cell.x, cell.y) >= 3) {
-                    score -= branch ? 0.18f : 0.025f;
-                }
-                if (score < bestScore) {
-                    bestScore = score;
-                    best = cell;
-                }
-            }
-            used.push_back(best);
-            return best;
-        };
-
-        std::vector<CaptureView> result;
-        const glm::ivec2 entry = spawnCell();
-        used.push_back(entry);
-        result.push_back({entry, bestTarget(entry, false), -4.0f});
-
-        const glm::ivec2 rising = selectRow(0.30f, false, true);
-        result.push_back({rising, bestTarget(rising, true), -10.0f});
-
-        const glm::ivec2 branch = selectRow(0.48f, true, false);
-        result.push_back({branch, bestTarget(branch, false), -5.0f});
-
-        const glm::ivec2 upper = selectRow(0.54f, false, false);
-        result.push_back({upper, bestTarget(upper, false), -4.0f});
-
-        const glm::ivec2 descending = selectRow(0.70f, false, true);
-        result.push_back({descending, bestTarget(descending, true), -10.0f});
-
-        if (!falseDoorCells_.empty()) {
-            const glm::ivec2 door = falseDoorCells_.back();
-            const std::vector<glm::ivec2> neighbors = openNeighbors(door);
-            const glm::ivec2 camera = neighbors.empty() ? door : neighbors.front();
-            result.push_back({camera, door, -4.0f});
-        } else {
-            const glm::ivec2 deep = selectRow(0.90f, false, false);
-            result.push_back({deep, bestTarget(deep, false), -4.0f});
-        }
-        return result;
-    }
 
 private:
     std::uint32_t seed_;
@@ -758,62 +665,12 @@ void processInput(GLFWwindow* window, float deltaTime) {
     previousM = currentM;
 }
 
-void writeLittleEndian(std::array<unsigned char, 54>& header, int offset,
-                       std::uint32_t value, int bytes) {
-    for (int i = 0; i < bytes; ++i) {
-        header[static_cast<std::size_t>(offset + i)] =
-            static_cast<unsigned char>((value >> (i * 8)) & 0xffU);
-    }
-}
-
-bool saveFramebufferBmp(const std::string& path, int width, int height) {
-    const int sourceStride = width * 3;
-    const int outputStride = (sourceStride + 3) & ~3;
-    std::vector<unsigned char> rgb(static_cast<std::size_t>(sourceStride * height));
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glReadBuffer(GL_BACK);
-    glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
-
-    std::ofstream output(path, std::ios::binary);
-    if (!output) {
-        return false;
-    }
-
-    std::array<unsigned char, 54> header{};
-    header[0] = 'B';
-    header[1] = 'M';
-    writeLittleEndian(header, 2, static_cast<std::uint32_t>(54 + outputStride * height), 4);
-    writeLittleEndian(header, 10, 54, 4);
-    writeLittleEndian(header, 14, 40, 4);
-    writeLittleEndian(header, 18, static_cast<std::uint32_t>(width), 4);
-    writeLittleEndian(header, 22, static_cast<std::uint32_t>(height), 4);
-    writeLittleEndian(header, 26, 1, 2);
-    writeLittleEndian(header, 28, 24, 2);
-    writeLittleEndian(header, 34, static_cast<std::uint32_t>(outputStride * height), 4);
-    output.write(reinterpret_cast<const char*>(header.data()),
-                 static_cast<std::streamsize>(header.size()));
-
-    const std::array<unsigned char, 3> padding{};
-    for (int y = 0; y < height; ++y) {
-        const unsigned char* row = rgb.data() + static_cast<std::size_t>(y * sourceStride);
-        for (int x = 0; x < width; ++x) {
-            const unsigned char bgr[3] = {
-                row[x * 3 + 2], row[x * 3 + 1], row[x * 3]
-            };
-            output.write(reinterpret_cast<const char*>(bgr), 3);
-        }
-        output.write(reinterpret_cast<const char*>(padding.data()), outputStride - sourceStride);
-    }
-    return output.good();
-}
-
 std::uint32_t defaultSeed() {
     return static_cast<std::uint32_t>(
         std::chrono::high_resolution_clock::now().time_since_epoch().count());
 }
 
 struct Options {
-    bool capture = false;
     std::uint32_t seed = defaultSeed();
 };
 
@@ -821,13 +678,10 @@ Options parseOptions(int argc, char** argv) {
     Options options;
     for (int i = 1; i < argc; ++i) {
         const std::string argument(argv[i]);
-        if (argument == "--capture") {
-            options.capture = true;
-        } else if (argument == "--seed" && i + 1 < argc) {
+        if (argument == "--seed" && i + 1 < argc) {
             options.seed = static_cast<std::uint32_t>(std::stoul(argv[++i]));
         } else if (argument == "--help") {
-            std::cout << "Usage: LiminalBackrooms [--capture] [--seed number]\n";
-            std::cout << "  --capture  render six assignment screenshots and exit\n";
+            std::cout << "Usage: LiminalBackrooms [--seed number]\n";
             std::cout << "  --seed N   reproduce a particular procedural layout\n";
             std::exit(0);
         } else {
@@ -845,46 +699,6 @@ void setCameraAtCell(const Maze& maze, const glm::ivec2& cell) {
         const glm::vec3 target = maze.cellCenter(neighbors.front());
         gCamera.setDirection(target - center, -4.0f);
     }
-}
-
-void setCameraView(const Maze& maze, const CaptureView& view) {
-    const glm::vec3 center = maze.cellCenter(view.cameraCell);
-    const glm::vec3 target = maze.cellCenter(view.targetCell);
-    gCamera.position = center + glm::vec3(0.0f, EYE_HEIGHT, 0.0f);
-    if (glm::length(target - center) > 0.01f) {
-        gCamera.setDirection(target - center, view.pitch);
-    }
-}
-
-int captureAssignmentImages(GLFWwindow* window, Renderer& renderer, const Maze& maze) {
-    const std::array<std::string, 6> names = {
-        "scene_01_entry.bmp",
-        "scene_02_rising_slope.bmp",
-        "scene_03_branch_junction.bmp",
-        "scene_04_upper_corridor.bmp",
-        "scene_05_descending_slope.bmp",
-        "scene_06_false_exit.bmp"
-    };
-    const std::vector<CaptureView> views = maze.captureViews();
-    if (views.size() < names.size()) {
-        throw std::runtime_error("Not enough capture viewpoints were generated");
-    }
-
-    for (std::size_t i = 0; i < names.size(); ++i) {
-        setCameraView(maze, views[i]);
-        renderer.render(gCamera, gFramebufferWidth, gFramebufferHeight,
-                        static_cast<float>(i) * 0.83f, true);
-        glFinish();
-        const std::string output = "screenshots/" + names[i];
-        if (!saveFramebufferBmp(output, gFramebufferWidth, gFramebufferHeight)) {
-            throw std::runtime_error("Failed to save screenshot: " + output);
-        }
-        std::cout << "Captured " << output << " at cell ("
-                  << views[i].cameraCell.x << ", " << views[i].cameraCell.y << ")\n";
-        glfwSwapBuffers(window);
-        glfwPollEvents();
-    }
-    return 0;
 }
 
 } // namespace
@@ -908,7 +722,7 @@ int main(int argc, char** argv) {
             throw std::runtime_error("OpenGL 3.3 window creation failed");
         }
         glfwMakeContextCurrent(window);
-        glfwSwapInterval(options.capture ? 0 : 1);
+        glfwSwapInterval(1);
 
         if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) {
             throw std::runtime_error("GLAD could not load OpenGL functions");
@@ -917,9 +731,7 @@ int main(int argc, char** argv) {
         glfwGetFramebufferSize(window, &gFramebufferWidth, &gFramebufferHeight);
         glfwSetFramebufferSizeCallback(window, framebufferCallback);
         glfwSetCursorPosCallback(window, mouseCallback);
-        if (!options.capture) {
-            glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
-        }
+        glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
 
         glEnable(GL_DEPTH_TEST);
         glEnable(GL_MULTISAMPLE);
@@ -937,13 +749,6 @@ int main(int argc, char** argv) {
         std::cout << "Dead ends: " << maze.deadEndCount() << "\n";
         std::cout << "Fluorescent lights: " << maze.lightPositions().size() << "\n";
         std::cout << "Controls: WASD move, mouse look, Shift sprint, M minimap, Esc exit\n";
-
-        if (options.capture) {
-            const int result = captureAssignmentImages(window, renderer, maze);
-            glfwDestroyWindow(window);
-            glfwTerminate();
-            return result;
-        }
 
         double previousTime = glfwGetTime();
         double titleTime = previousTime;

@@ -1,0 +1,11 @@
+/build/
+/cmake-build-*/
+/.idea/
+/*.user
+/*.suo
+/*.vcxproj*
+/screenshots/*.bmp
+/screenshots/manual_*
+/docs/_render/
+*.log
+
